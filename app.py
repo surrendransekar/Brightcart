@@ -2,9 +2,9 @@ import pandas as pd
 import streamlit as st
 from groq import Groq
 
-# ==========================================
+# ==================================================
 # 1. PAGE CONFIGURATION
-# ==========================================
+# ==================================================
 
 st.set_page_config(
     page_title="Brightcart Weekly Sales",
@@ -14,9 +14,9 @@ st.set_page_config(
 st.title("Brightcart Weekly Sales Dashboard")
 
 
-# ==========================================
+# ==================================================
 # 2. LOAD AND CLEAN DATA
-# ==========================================
+# ==================================================
 
 @st.cache_data
 def load_data():
@@ -26,8 +26,20 @@ def load_data():
         parse_dates=["date"]
     )
 
-    # FIX 1: Convert sales column to numeric
-    # Handles values such as "$1,200.50" and "1200.50"
+    # Validate required columns
+    required_columns = ["date", "store", "sales", "category"]
+
+    missing_columns = [
+        col for col in required_columns
+        if col not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"Missing columns: {missing_columns}"
+        )
+
+    # FIX 1: Convert sales values to numeric
     df["sales"] = (
         df["sales"]
         .astype(str)
@@ -41,77 +53,80 @@ def load_data():
         errors="coerce"
     )
 
-    # FIX 2: Handle invalid sales values
-    invalid_sales = df["sales"].isna().sum()
+    # Remove rows with invalid sales or dates
+    df = df.dropna(
+        subset=["sales", "date"]
+    ).copy()
 
-    if invalid_sales > 0:
-        st.warning(
-            f"{invalid_sales} rows contain missing or invalid "
-            "sales values. These rows will be excluded."
-        )
+    # Clean store and category names
+    df["store"] = df["store"].astype(str).str.strip()
+    df["category"] = df["category"].astype(str).str.strip()
 
-    df = df.dropna(subset=["sales", "date"]).copy()
-
-    # FIX 3: Calculate the start of each week (Monday)
+    # FIX 2: Calculate Monday of each week
     df["week"] = (
         df["date"]
-        - pd.to_timedelta(df["date"].dt.weekday, unit="D")
+        - pd.to_timedelta(
+            df["date"].dt.weekday,
+            unit="D"
+        )
     )
 
     return df
 
 
 try:
+
     df = load_data()
 
-except FileNotFoundError:
-    st.error(
-        "File 'clean_Data.csv' was not found. "
-        "Place it in the same folder as app.py."
-    )
-    st.stop()
+except Exception as error:
 
-except (ValueError, KeyError) as error:
-    st.error(f"Error loading dataset: {error}")
+    st.error(f"Dataset Error: {error}")
     st.stop()
 
 
-# ==========================================
+# ==================================================
 # 3. SIDEBAR STORE FILTER
-# ==========================================
+# ==================================================
 
 st.sidebar.header("Dashboard Filters")
 
-stores = st.sidebar.multiselect(
-    "Select Stores",
-    options=sorted(df["store"].dropna().unique().tolist()),
-    default=sorted(df["store"].dropna().unique().tolist())
+available_stores = sorted(
+    df["store"].dropna().unique().tolist()
 )
 
-filtered_df = df[df["store"].isin(stores)].copy()
+selected_stores = st.sidebar.multiselect(
+    "Select Stores",
+    options=available_stores,
+    default=available_stores
+)
+
+filtered_df = df[
+    df["store"].isin(selected_stores)
+].copy()
 
 
-# ==========================================
-# 4. TOTAL SALES METRIC
-# ==========================================
+# ==================================================
+# 4. TOTAL SALES
+# ==================================================
 
-# FIX 4: Sales column is now numeric
 total_sales = filtered_df["sales"].sum()
 
 st.metric(
     label="Total Sales",
-    value=f"{total_sales:,.0f}"
+    value=f"{total_sales:,.2f}"
 )
 
 
-# ==========================================
+# ==================================================
 # 5. WEEKLY SALES BY STORE
-# ==========================================
+# ==================================================
 
 st.subheader("Weekly Sales by Store")
 
 weekly = (
-    filtered_df.groupby(["week", "store"])["sales"]
+    filtered_df.groupby(
+        ["week", "store"]
+    )["sales"]
     .sum()
     .reset_index()
 )
@@ -127,16 +142,19 @@ if not weekly.empty:
     st.line_chart(weekly_pivot)
 
 else:
-    st.info("No sales data available for the selected stores.")
+
+    st.info(
+        "No sales data available for selected stores."
+    )
 
 
-# ==========================================
+# ==================================================
 # 6. TOP CATEGORIES
-# ==========================================
+# ==================================================
 
 st.subheader("Top Categories")
 
-top = (
+top_categories = (
     filtered_df.groupby("category")["sales"]
     .sum()
     .sort_values(ascending=False)
@@ -144,15 +162,15 @@ top = (
 )
 
 st.dataframe(
-    top,
+    top_categories,
     use_container_width=True,
     hide_index=True
 )
 
 
-# ==========================================
+# ==================================================
 # 7. AI SALES ASSISTANT
-# ==========================================
+# ==================================================
 
 st.divider()
 
@@ -165,9 +183,48 @@ question = st.text_input(
 if question.strip():
 
     if filtered_df.empty:
-        st.warning("Please select at least one store.")
+
+        st.warning(
+            "No sales data available. Please select a store."
+        )
 
     else:
+
+        # ==========================================
+        # 8. DIRECT AIRPORT SALES CALCULATION
+        # ==========================================
+
+        if "airport" in question.lower():
+
+            airport_data = filtered_df[
+                filtered_df["store"]
+                .str.contains(
+                    "airport",
+                    case=False,
+                    na=False
+                )
+            ]
+
+            if not airport_data.empty:
+
+                airport_sales = airport_data["sales"].sum()
+
+                st.success("Airport Sales Analysis")
+
+                st.metric(
+                    "Total Sales at Airport",
+                    f"{airport_sales:,.2f}"
+                )
+
+            else:
+
+                st.warning(
+                    "No Airport sales found in selected stores."
+                )
+
+        # ==========================================
+        # 9. GROQ AI ANALYSIS
+        # ==========================================
 
         data_summary = (
             filtered_df.groupby(
@@ -180,7 +237,17 @@ if question.strip():
 
         try:
 
-            # FIX: Use Groq client directly
+            # Check API key
+            if "GROQ_API_KEY" not in st.secrets:
+
+                st.error(
+                    "Groq API key missing. "
+                    "Check .streamlit/secrets.toml"
+                )
+
+                st.stop()
+
+            # Initialize Groq
             client = Groq(
                 api_key=st.secrets["GROQ_API_KEY"]
             )
@@ -194,31 +261,58 @@ if question.strip():
                             "role": "system",
                             "content": (
                                 "You are a sales analyst for Brightcart. "
-                                "Answer questions using only the provided "
-                                "sales data. If information is unavailable, "
-                                "say you don't have that information."
+                                "Answer questions only using the provided "
+                                "sales data. "
+                                "If information is unavailable, say "
+                                "you don't have that information. "
+                                "Keep answers short and accurate."
                             )
                         },
                         {
                             "role": "user",
                             "content": (
-                                f"Sales Data:\n{data_summary}\n\n"
+                                f"Sales Data (CSV):\n"
+                                f"{data_summary}\n\n"
                                 f"Question: {question}"
                             )
                         }
                     ],
-                    max_tokens=1500
+                    max_completion_tokens=1500
                 )
 
-            st.success("Analysis Complete")
+            # ==========================================
+            # 10. FIX EMPTY AI RESPONSE
+            # ==========================================
 
-            st.write(
-                response.choices[0].message.content
-            )
+            answer = response.choices[0].message.content
+
+            if answer and answer.strip():
+
+                st.success("AI Analysis Complete")
+
+                st.markdown("### AI Sales Analysis")
+
+                st.write(answer)
+
+            else:
+
+                st.warning(
+                    "AI request completed, but no text answer was returned."
+                )
+
+                st.write(
+                    "Finish Reason:",
+                    response.choices[0].finish_reason
+                )
+
+                with st.expander("Debug API Response"):
+
+                    st.json(response.model_dump())
 
         except Exception as error:
 
-            st.error(f"AI Assistant Error: {error}")
+            st.error(
+                f"AI Assistant Error: {error}"
+            )
 
-            # Show full traceback for debugging
             st.exception(error)
