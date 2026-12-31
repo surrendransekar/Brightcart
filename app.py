@@ -277,7 +277,8 @@ if question.strip():
                             )
                         }
                     ],
-                    max_completion_tokens=1500
+                    max_completion_tokens=4096,
+                    reasoning_effort="low"
                 )
 
             # ==========================================
